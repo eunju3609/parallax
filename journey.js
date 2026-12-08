@@ -230,7 +230,7 @@ const names=['ADULT','CHILD','WHEELCHAIR'],colors=['#527e9b','#d48a50','#789278'
 const sightRay=new THREE.Raycaster();
 const formatM=x=>x==null?'미가시':x.toFixed(2)+' m';
 function clearAnalysis(message='조건이 변경되었습니다. 다시 분석하세요.'){
- volumeDirty=true;analysisToken++;results=null;invalidateStory();$('run').disabled=!target||total<.02;$('csv').disabled=true;$('analysisStatus').textContent=message;
+ volumeDirty=true;analysisToken++;results=null;invalidateStory();$('run').disabled=!target||total<.02;$('run').title=!target?'04 / TARGET에서 분석 대상을 먼저 선택하세요.':total<.02?'이동 동선을 먼저 지정하세요.':'선택한 대상의 가시율 분석';$('csv').disabled=true;$('analysisStatus').textContent=message;
  for(let i=0;i<3;i++){$('first'+i).textContent='—';$('rate'+i).textContent='—';} $('gap').textContent='—';drawChart();invalidateComparison();refreshDNA(true);
 }
 function targetSurface(mesh){
@@ -244,12 +244,47 @@ function targetSurface(mesh){
 function setTarget(mesh){
  if(targetBox){scene.remove(targetBox);targetBox.geometry.dispose();targetBox.material.dispose();targetBox=null;}
  target=mesh||null;targetSamples=target?targetSurface(target):[];if(!targetSamples.length)target=null;
- if(target){targetBox=new THREE.Box3Helper(new THREE.Box3().setFromObject(target),0xe09544);targetBox.layers.set(1);targetBox.material.depthTest=false;targetBox.renderOrder=5;scene.add(targetBox);}
+ if(target){targetBox=new THREE.Box3Helper(new THREE.Box3().setFromObject(target),0xe09544);targetBox.layers.set(1);targetBox.layers.enable(2);targetBox.material.depthTest=false;targetBox.renderOrder=5;scene.add(targetBox);}
  $('targetName').textContent=target?(target.name||'선택한 메시')+' / '+targetSamples.length+' 표본점':'선택된 대상 없음';
  clearAnalysis(target?'대상이 설정되었습니다. 분석을 실행하세요.':'3D 시점에서 분석할 대상을 선택하세요.');
 }
-function selectMode(on){picking=on;$('pick').textContent=on?'선택 취소':'3D 화면에서 대상 선택';$('pick').setAttribute('aria-pressed',String(on));eyes.forEach(e=>e.host.style.cursor=on?'crosshair':'');if(on){playing=false;updatePose();$('analysisStatus').textContent='세 시점 중 하나에서 원하는 물체를 클릭하세요.';}}
-for(const eye of eyes)eye.renderer.domElement.addEventListener('pointerup',e=>{if(!picking||!model||e.button!==0)return;const b=eye.renderer.domElement.getBoundingClientRect();const m=new THREE.Vector2((e.clientX-b.left)/b.width*2-1,1-(e.clientY-b.top)/b.height*2);eye.camera.updateMatrixWorld(true);sightRay.setFromCamera(m,eye.camera);sightRay.near=0;sightRay.far=eye.camera.far;const hit=sightRay.intersectObject(model,true).find(h=>h.object.isMesh);if(hit){selectMode(false);setTarget(hit.object);}else $('analysisStatus').textContent='모델 표면을 클릭하세요.';});
+// v1.2.10: target picking from the overview and the first-person cameras.
+const targetPickRay=new THREE.Raycaster();
+function pickTargetSurface(event,camera,canvas){
+ if(!model)return null;
+ const r=canvas.getBoundingClientRect();if(!r.width||!r.height)return null;
+ const x=(event.clientX-r.left)/r.width,y=(event.clientY-r.top)/r.height;
+ if(x<0||x>1||y<0||y>1)return null;
+ model.updateMatrixWorld(true);camera.updateMatrixWorld(true);
+ targetPickRay.setFromCamera(new THREE.Vector2(x*2-1,1-y*2),camera);
+ targetPickRay.near=camera.near;targetPickRay.far=camera.far;
+ const visible=h=>{if(!h.object.isMesh||!h.object.geometry?.attributes.position)return false;for(let o=h.object;o;o=o.parent)if(o.visible===false)return false;return true;};
+ let hit=targetPickRay.intersectObject(model,true).find(visible);
+ if(!hit){
+  // Some imported GLBs use one-sided faces. Allow picking the reverse side only
+  // during selection, without changing rendering or line-of-sight analysis.
+  const saved=new Map();
+  try{model.traverse(o=>{if(!o.isMesh)return;for(const m of Array.isArray(o.material)?o.material:[o.material]){if(m&&!saved.has(m)){saved.set(m,m.side);m.side=THREE.DoubleSide;}}});hit=targetPickRay.intersectObject(model,true).find(visible);}
+  finally{for(const [m,side] of saved)m.side=side;}
+ }
+ return hit?.object||null;
+}
+function selectMode(on){
+ if(on&&editPicking)editMode(false);
+ picking=on;$('pick').textContent=on?'선택 취소':'3D 화면에서 대상 선택';$('pick').setAttribute('aria-pressed',String(on));
+ eyes.forEach(e=>{e.host.style.cursor=on?'crosshair':'';e.renderer.domElement.style.cursor=on?'crosshair':'';});
+ if(!editPicking){vr.domElement.style.cursor=on?'crosshair':'';$('volumeHint').textContent=on?'CLICK ANALYSIS TARGET':'DRAG TO ORBIT / SCROLL TO ZOOM';}
+ if(on){playing=false;updatePose();$('analysisStatus').textContent='오른쪽 입체 화면 또는 아래 세 시점에서 분석할 물체를 클릭하세요.';$('targetName').textContent=target?'기존 대상 유지 중 · 새 물체를 클릭하세요.':'선택 대기 중 · 오른쪽 입체 화면에서 물체 클릭';}
+ else {$('targetName').textContent=target?(target.name||'선택한 메시')+' / '+targetSamples.length+' 표본점':'선택된 대상 없음';}
+}
+function handleTargetPick(e,camera,canvas){
+ if(!picking||!model||e.button!==0)return;
+ try{const mesh=pickTargetSurface(e,camera,canvas);if(!mesh){$('analysisStatus').textContent='선택 실패: 건축물의 면을 직접 클릭하세요.';$('targetName').textContent='선택 실패 · 다른 면을 클릭하세요.';return;}
+  setTarget(mesh);if(target){selectMode(false);$('analysisStatus').textContent=total>=.02?'대상이 설정되었습니다. Run analysis를 실행하세요.':'대상이 설정되었습니다. 이동 동선을 먼저 지정하세요.';}
+  else {$('targetName').textContent='선택한 면에 유효한 표본이 없습니다. 다른 물체를 클릭하세요.';}
+ }catch(err){$('targetName').textContent='대상 선택 오류: '+err.message;$('analysisStatus').textContent='대상 선택 오류: '+err.message;console.error(err);}
+}
+for(const eye of eyes)eye.renderer.domElement.addEventListener('pointerup',e=>handleTargetPick(e,eye.camera,eye.renderer.domElement));
 function rateAt(d,i){
  const q=pose(d);if(!q||!targetSamples.length)return 0;
  const origin=new THREE.Vector3(q.p.x,floor()+height(i),q.p.z),forward=q.dir.clone().setY(0).normalize();if(forward.lengthSq()<.5)return 0;
@@ -375,7 +410,7 @@ function editSelect(obj){editObject=obj;dropOutline();const controls=['editHeigh
  if(!originals.has(obj)){obj.updateWorldMatrix(true,false);const b=new THREE.Box3().setFromObject(obj);const h=b.max.y-b.min.y;if(h<.08){editSelect(null);$('editName').textContent='높이가 너무 낮은 요소입니다. 벽체나 기둥을 선택하세요.';return;} originals.set(obj,{local:obj.matrix.clone(),world:obj.matrixWorld.clone(),auto:obj.matrixAutoUpdate,base:b.min.y,h,x:0,z:0,current:h,changed:false});}
  const o=originals.get(obj);$('editHeight').max=Math.max(4,Math.ceil(o.h*2));$('editHeight').min=Math.min(.1,o.h);$('editHeight').value=o.current;$('editHeightText').textContent=o.current.toFixed(2)+' m';$('editX').value=o.x;$('editZ').value=o.z;$('editName').textContent=(obj.name||'Unnamed mesh')+' · 원래 높이 '+o.h.toFixed(2)+' m';outlineEdit();}
 $('editPick').onclick=()=>editMode(!editPicking);
-let downXY=null;vr.domElement.addEventListener('pointerdown',e=>{downXY=[e.clientX,e.clientY]});vr.domElement.addEventListener('pointerup',e=>{if(!editPicking||!model||!downXY||Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>5)return;const r=vr.domElement.getBoundingClientRect();vc.updateMatrixWorld(true);pickRay.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2),vc);const hit=pickRay.intersectObject(model,true).find(h=>h.object.isMesh);if(hit){editMode(false);editSelect(hit.object);}else $('editName').textContent='벽체 또는 기둥의 표면을 클릭하세요.';});
+let downXY=null;vr.domElement.addEventListener('pointerdown',e=>{downXY=[e.clientX,e.clientY]});vr.domElement.addEventListener('pointerup',e=>{if(!model||!downXY||e.button!==0||Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>5)return;if(picking){handleTargetPick(e,vc,vr.domElement);return;}if(!editPicking)return;const r=vr.domElement.getBoundingClientRect();vc.updateMatrixWorld(true);pickRay.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2),vc);const hit=pickRay.intersectObject(model,true).find(h=>h.object.isMesh);if(hit){editMode(false);editSelect(hit.object);}else $('editName').textContent='벽체 또는 기둥의 표면을 클릭하세요.';});
 function geometryChanged(){clearRouteGrid();if(autoGenerated)routeNote('설계 변경: 기존 동선을 유지했습니다. 동일 동선 비교 또는 최단 경로 재생성을 선택하세요.');model.updateMatrixWorld(true);syncStudioEdges();outlineEdit();updateSection();checkPath();if(target)setTarget(target);else clearAnalysis('설계가 변경되었습니다. 다시 분석하세요.');volumeDirty=true;updatePose();$('editResetAll').disabled=![...originals.values()].some(o=>o.changed);}
 function applyEdit(){if(!editObject||!model)return;const o=originals.get(editObject),h=numeric('editHeight',o.h,.01,1000),x=numeric('editX',0),z=numeric('editZ',0);o.current=h;o.x=x;o.z=z;o.changed=Math.abs(h-o.h)>1e-6||Math.abs(x)>1e-6||Math.abs(z)>1e-6;const k=h/o.h,transform=new THREE.Matrix4().makeScale(1,k,1);transform.setPosition(x,o.base*(1-k),z);editObject.parent.updateWorldMatrix(true,false);const local=editObject.parent.matrixWorld.clone().invert().multiply(transform).multiply(o.world);editObject.matrixAutoUpdate=false;editObject.matrix.copy(local);editObject.matrixWorldNeedsUpdate=true;$('editHeightText').textContent=h.toFixed(2)+' m';geometryChanged();}
 function scheduleEdit(){if(!editObject)return;$('editHeightText').textContent=Number($('editHeight').value).toFixed(2)+' m';if(editPending)return;editPending=true;requestAnimationFrame(()=>{editPending=false;applyEdit();});}
