@@ -8,7 +8,8 @@ const sun=new THREE.DirectionalLight(0xffffff,.90);sun.position.set(8,15,6);scen
 const fill=new THREE.DirectionalLight(0xffffff,.22);fill.position.set(-8,9,-6);scene.add(fill);
 const ambient=new THREE.AmbientLight(0xffffff,.08);scene.add(ambient);
 const studioLights=[[hemi,.65],[sun,.90],[fill,.22],[ambient,.08]];
-function updateStudioLight(){const factor=Number($('studioLight').value)/100;for(const [light,base] of studioLights)light.intensity=base*factor;$('studioLightValue').textContent=Math.round(factor*100)+'%';}
+const studioExposure={value:1};
+function updateStudioLight(){const factor=Number($('studioLight').value)/100;studioExposure.value=factor;for(const [light,base] of studioLights)light.intensity=base*factor;$('studioLightValue').textContent=Math.round(factor*100)+'%';}
 $('studioLight').addEventListener('input',updateStudioLight);updateStudioLight();
 const makeRenderer=host=>{const r=new THREE.WebGLRenderer({antialias:true});r.setPixelRatio(Math.min(devicePixelRatio,1.5));host.append(r.domElement);return r};
 const planHost=$('plan'),pr=makeRenderer(planHost),planCam=new THREE.OrthographicCamera(-10,10,10,-10,.01,10000);planCam.up.set(0,0,-1);planCam.layers.enable(1);
@@ -59,14 +60,27 @@ function appearanceMaterial(source,mode){
  if(!source||mode==='original')return source;
  let variants=appearanceVariants.get(source);if(!variants){variants={};appearanceVariants.set(source,variants);}
  if(variants[mode])return variants[mode];
- const clay=mode==='clay',color=clay?new THREE.Color(0xb9bab6):softColor(source);
- // Lambert diffuse shading avoids black metal/reflection-only surfaces without an environment map.
- // A very small emissive floor avoids crushing dark faces without flattening the shading.
- const mat=new THREE.MeshLambertMaterial({color,emissive:color,emissiveIntensity:clay ? .045 : .055,
-   map:clay?null:(source.map||null),alphaMap:source.alphaMap||null,
+ const clay=mode==='clay',color=clay?new THREE.Color(0xece9e2):softColor(source);
+ // Architectural illustration shader: predictable shading from actual face directions,
+ // independent of imported normals, metallic materials and scene light intensity.
+ const mat=new THREE.MeshBasicMaterial({color,map:clay?null:(source.map||null),alphaMap:source.alphaMap||null,
    side:source.side,transparent:source.transparent,opacity:source.opacity,
    alphaTest:source.alphaTest,depthWrite:source.depthWrite,depthTest:source.depthTest,
-   vertexColors:!clay&&!!source.vertexColors,flatShading:!!source.flatShading});
+   vertexColors:!clay&&!!source.vertexColors,toneMapped:false});
+ mat.onBeforeCompile=shader=>{
+   shader.uniforms.studioExposure=studioExposure;
+   shader.vertexShader='varying vec3 vStudioPosition;\n'+shader.vertexShader;
+   shader.vertexShader=shader.vertexShader.replace('#include <project_vertex>','#include <project_vertex>\n vStudioPosition = mvPosition.xyz;');
+   shader.fragmentShader='varying vec3 vStudioPosition; uniform float studioExposure;\n'+shader.fragmentShader;
+   shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+     vec3 nStudio=normalize(cross(dFdx(vStudioPosition),dFdy(vStudioPosition)));
+     vec3 kStudio=normalize(mat3(viewMatrix)*vec3(-0.65,0.82,0.43));
+     vec3 fStudio=normalize(mat3(viewMatrix)*vec3(0.75,0.28,-0.45));
+     float shadeStudio=0.34+0.59*max(dot(nStudio,kStudio),0.0)+0.09*max(dot(nStudio,fStudio),0.0);
+     ${clay?'':'float lStudio=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722)); diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.58),clamp((0.27-lStudio)/max(0.01,0.58-lStudio),0.0,1.0));'}
+     diffuseColor.rgb=clamp(diffuseColor.rgb*shadeStudio*studioExposure,vec3(0.0),vec3(0.94));`);
+ };
+ mat.customProgramCacheKey=()=> 'parallax-studio-v124-'+mode;
  mat.name=(source.name||'Material')+' / '+mode;variants[mode]=mat;return mat;
 }
 function setAppearance(obj,mode){
@@ -77,6 +91,26 @@ function setAppearance(obj,mode){
  });
 }
 $('appearance').onchange=()=>{if(model&&!sampleActive)setAppearance(model,$('appearance').value);};
+// Display-only crease lines for the orbit viewport, kept outside the analysis model.
+const studioEdges=new THREE.Group();studioEdges.layers.set(2);scene.add(studioEdges);
+const edgeMaterial=new THREE.LineBasicMaterial({color:0x4b504e,transparent:true,opacity:.40,depthWrite:false});
+let studioEdgeLinks=[],studioEdgeGeometries=new Map(),studioEdgeBuilt=false;
+function clearStudioEdges(){studioEdges.clear();for(const g of studioEdgeGeometries.values())g.dispose();studioEdgeLinks=[];studioEdgeGeometries.clear();studioEdgeBuilt=false;}
+function syncStudioEdges(){for(const [mesh,line] of studioEdgeLinks){line.matrix.copy(mesh.matrixWorld);line.matrixWorldNeedsUpdate=true;line.visible=mesh.visible;}}
+function refreshStudioEdges(){
+ studioEdges.visible=!!$('studioEdges').checked;
+ if(!model||!studioEdges.visible)return;
+ if(studioEdgeBuilt){syncStudioEdges();return;}
+ const meshes=[];let triangles=0;const seen=new Set();
+ model.traverse(o=>{if(!o.isMesh||o.isInstancedMesh||o.isSkinnedMesh||!o.geometry?.attributes.position)return;meshes.push(o);if(!seen.has(o.geometry)){seen.add(o.geometry);triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3;}});
+ // Do not stall the browser with edge generation on very large files.
+ if(triangles>220000||meshes.length>1200){$('edgeStatus').textContent='대형 모델: 윤곽선 생략';return;}
+ model.updateMatrixWorld(true);
+ for(const mesh of meshes){let g=studioEdgeGeometries.get(mesh.geometry);if(!g){g=new THREE.EdgesGeometry(mesh.geometry,28);studioEdgeGeometries.set(mesh.geometry,g);}const line=new THREE.LineSegments(g,edgeMaterial);line.layers.set(2);line.matrixAutoUpdate=false;line.renderOrder=3;studioEdges.add(line);studioEdgeLinks.push([mesh,line]);}
+ studioEdgeBuilt=true;syncStudioEdges();$('edgeStatus').textContent='';
+}
+$('studioEdges').onchange=refreshStudioEdges;
+
 // Bake a soft, directional architectural palette for the sample. MeshBasicMaterial
 // does not depend on GPU lighting, so all four views remain consistently legible.
 function styleSample(obj){
@@ -100,7 +134,7 @@ function resize(){const w=planHost.clientWidth,h=planHost.clientHeight;if(w&&h){
 function setPlan(){planCam.position.set(center.x,bounds.max.y+span+10,center.z);planCam.lookAt(center.x,floor(),center.z);planCam.far=span*100+100;planCam.updateProjectionMatrix();planCam.updateMatrixWorld();cutPlane.constant=floor()+numeric('cut',1,.2,1000);resize();updateSection()}
 function defaultPath(){if(!sampleActive)return;points=[[-4,0],[-1,0],[-1,3.4],[0.75,3.4],[0.75,1.8],[3.4,1.8]].map(p=>floorPoint(...p));at=0;playing=false;rebuild()}
 function dispose(obj){const geoms=new Set(),mats=new Set(),textures=new Set();obj.traverse(o=>{if(!o.isMesh)return;if(o.geometry)geoms.add(o.geometry);const original=appearanceSources.get(o)||o.material;for(const m of Array.isArray(original)?original:[original]){if(!m)continue;mats.add(m);const variants=appearanceVariants.get(m);if(variants)for(const v of Object.values(variants))mats.add(v);}for(const m of Array.isArray(o.material)?o.material:[o.material])if(m)mats.add(m);});for(const g of geoms)g.dispose();for(const m of mats){for(const v of Object.values(m))if(v?.isTexture)textures.add(v);m.dispose();}for(const t of textures)t.dispose();}
-async function load(buffer,name,isSample){const ticket=++seq;status.textContent='모델 읽는 중…';try{const g=await loader.parseAsync(buffer,'');if(ticket!==seq){dispose(g.scene);return}const next=g.scene;if(isSample)styleSample(next);else{ensureNormals(next);setAppearance(next,$('appearance').value);}next.updateMatrixWorld(true);const b=new THREE.Box3().setFromObject(next);if(b.isEmpty())throw Error('형상이 없는 모델입니다.');resetDesign();selectMode(false);setTarget(null);if(model){scene.remove(model);dispose(model)}model=next;scene.add(model);bounds.copy(b);b.getCenter(center);const s=b.getSize(new THREE.Vector3());span=Math.max(s.x,s.y,s.z,.1);sampleActive=isSample;$('appearance').disabled=isSample;$('default').disabled=!isSample;$('floor').value=isSample?0:Number(b.min.y.toFixed(3));points=[];at=0;playing=false;setPlan();rebuild();if(isSample){defaultPath();let sampleTarget=null;model.traverse(o=>{if(o.isMesh&&o.name.toLowerCase()==='target')sampleTarget=o;});setTarget(sampleTarget);}fitVolume();volumeDirty=true;status.textContent=`불러오기 완료: ${name} / ${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} m`;}catch(e){if(ticket===seq)status.textContent='모델 오류: '+e.message}}
+async function load(buffer,name,isSample){const ticket=++seq;status.textContent='모델 읽는 중…';try{const g=await loader.parseAsync(buffer,'');if(ticket!==seq){dispose(g.scene);return}const next=g.scene;if(isSample)styleSample(next);else{ensureNormals(next);setAppearance(next,$('appearance').value);}next.updateMatrixWorld(true);const b=new THREE.Box3().setFromObject(next);if(b.isEmpty())throw Error('형상이 없는 모델입니다.');resetDesign();selectMode(false);setTarget(null);clearStudioEdges();$('edgeStatus').textContent='';if(model){scene.remove(model);dispose(model)}model=next;scene.add(model);bounds.copy(b);b.getCenter(center);const s=b.getSize(new THREE.Vector3());span=Math.max(s.x,s.y,s.z,.1);sampleActive=isSample;$('appearance').disabled=isSample;$('default').disabled=!isSample;$('floor').value=isSample?0:Number(b.min.y.toFixed(3));points=[];at=0;playing=false;setPlan();rebuild();if(isSample){defaultPath();let sampleTarget=null;model.traverse(o=>{if(o.isMesh&&o.name.toLowerCase()==='target')sampleTarget=o;});setTarget(sampleTarget);}fitVolume();refreshStudioEdges();volumeDirty=true;status.textContent=`불러오기 완료: ${name} / ${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} m`;}catch(e){if(ticket===seq)status.textContent='모델 오류: '+e.message}}
 async function sample(){try{const r=await fetch('./sample.glb');if(!r.ok)throw Error('sample.glb가 같은 폴더에 없습니다.');await load(await r.arrayBuffer(),'sample.glb',true)}catch(e){status.textContent=e.message}}
 
 // v0.4: measure line-of-sight to area-distributed samples on a selected mesh.
@@ -255,7 +289,7 @@ function editSelect(obj){editObject=obj;dropOutline();const controls=['editHeigh
  const o=originals.get(obj);$('editHeight').max=Math.max(4,Math.ceil(o.h*2));$('editHeight').min=Math.min(.1,o.h);$('editHeight').value=o.current;$('editHeightText').textContent=o.current.toFixed(2)+' m';$('editX').value=o.x;$('editZ').value=o.z;$('editName').textContent=(obj.name||'Unnamed mesh')+' · 원래 높이 '+o.h.toFixed(2)+' m';outlineEdit();}
 $('editPick').onclick=()=>editMode(!editPicking);
 let downXY=null;vr.domElement.addEventListener('pointerdown',e=>{downXY=[e.clientX,e.clientY]});vr.domElement.addEventListener('pointerup',e=>{if(!editPicking||!model||!downXY||Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>5)return;const r=vr.domElement.getBoundingClientRect();vc.updateMatrixWorld(true);pickRay.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2),vc);const hit=pickRay.intersectObject(model,true).find(h=>h.object.isMesh);if(hit){editMode(false);editSelect(hit.object);}else $('editName').textContent='벽체 또는 기둥의 표면을 클릭하세요.';});
-function geometryChanged(){model.updateMatrixWorld(true);outlineEdit();updateSection();checkPath();if(target)setTarget(target);else clearAnalysis('설계가 변경되었습니다. 다시 분석하세요.');volumeDirty=true;updatePose();$('editResetAll').disabled=![...originals.values()].some(o=>o.changed);}
+function geometryChanged(){model.updateMatrixWorld(true);syncStudioEdges();outlineEdit();updateSection();checkPath();if(target)setTarget(target);else clearAnalysis('설계가 변경되었습니다. 다시 분석하세요.');volumeDirty=true;updatePose();$('editResetAll').disabled=![...originals.values()].some(o=>o.changed);}
 function applyEdit(){if(!editObject||!model)return;const o=originals.get(editObject),h=numeric('editHeight',o.h,.01,1000),x=numeric('editX',0),z=numeric('editZ',0);o.current=h;o.x=x;o.z=z;o.changed=Math.abs(h-o.h)>1e-6||Math.abs(x)>1e-6||Math.abs(z)>1e-6;const k=h/o.h,transform=new THREE.Matrix4().makeScale(1,k,1);transform.setPosition(x,o.base*(1-k),z);editObject.parent.updateWorldMatrix(true,false);const local=editObject.parent.matrixWorld.clone().invert().multiply(transform).multiply(o.world);editObject.matrixAutoUpdate=false;editObject.matrix.copy(local);editObject.matrixWorldNeedsUpdate=true;$('editHeightText').textContent=h.toFixed(2)+' m';geometryChanged();}
 function scheduleEdit(){if(!editObject)return;$('editHeightText').textContent=Number($('editHeight').value).toFixed(2)+' m';if(editPending)return;editPending=true;requestAnimationFrame(()=>{editPending=false;applyEdit();});}
 $('editHeight').oninput=scheduleEdit;$('editX').onchange=applyEdit;$('editZ').onchange=applyEdit;
