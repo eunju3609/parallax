@@ -165,7 +165,11 @@ $('behaviorSend').onclick=()=>{try{
  const cell=p=>Math.floor((p.z-g.minZ)/.5)*g.nx+Math.floor((p.x-g.minX)/.5),entry=cell(routeEnds[0]),exit=cell(routeEnds[1]);
  if(entry===exit)throw Error('서로 다른 출발·도착 셀을 지정하세요.');
  const field={version:126,id:crypto.randomUUID(),model:model.uuid,floor:floor(),region,step:.5,radius:g.radius,width:g.nx,height:g.nz,blocked:Array.from(g.blocked),entry,exit};
- localStorage.setItem(FIELD_KEY,JSON.stringify(field));localStorage.removeItem(PATH_KEY);sentField=field;
+ // Presentation geometry is independent of the conservative collision mask.
+ const a=sectionLines?.geometry?.attributes?.position;
+ if(a){const lines=[];for(let i=0;i+1<a.count;i+=2){const x1=a.getX(i),z1=a.getZ(i),x2=a.getX(i+1),z2=a.getZ(i+1);if(Math.max(x1,x2)<g.minX||Math.min(x1,x2)>g.minX+g.nx*.5||Math.max(z1,z2)<g.minZ||Math.min(z1,z2)>g.minZ+g.nz*.5)continue;lines.push(...[x1-g.minX,z1-g.minZ,x2-g.minX,z2-g.minZ].map(v=>Math.round(v*1000)/1000));if(lines.length>160000)break;}if(lines.length&&lines.length<=160000)field.planLines=lines;field.planCut=numeric('cut',1,.2,1000);}
+ try{localStorage.setItem(FIELD_KEY,JSON.stringify(field));}catch(e){if(!field.planLines)throw e;delete field.planLines;localStorage.setItem(FIELD_KEY,JSON.stringify(field));}
+ localStorage.removeItem(PATH_KEY);sentField=field;
  linkNote(`전송 완료: ${g.nx*.5} × ${g.nz*.5}m / ${g.nx*g.nz}셀. Behavior Lab을 새 탭에서 열고 Import Design field를 누르세요.`);
  }catch(e){linkNote(e.message);}};
 $('behaviorReceive').onclick=()=>{try{
