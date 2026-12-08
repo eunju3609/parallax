@@ -165,12 +165,20 @@ $('behaviorSend').onclick=()=>{try{
  const cell=p=>Math.floor((p.z-g.minZ)/.5)*g.nx+Math.floor((p.x-g.minX)/.5),entry=cell(routeEnds[0]),exit=cell(routeEnds[1]);
  if(entry===exit)throw Error('서로 다른 출발·도착 셀을 지정하세요.');
  const field={version:126,id:crypto.randomUUID(),model:model.uuid,floor:floor(),region,step:.5,radius:g.radius,width:g.nx,height:g.nz,blocked:Array.from(g.blocked),entry,exit};
- // Presentation geometry is independent of the conservative collision mask.
+ // Export a transparent high-resolution drawing of the actual mesh section.
+ // It shares the exact grid bounds, but never changes the collision mask.
+ updateSection();
  const a=sectionLines?.geometry?.attributes?.position;
- if(a){const lines=[];for(let i=0;i+1<a.count;i+=2){const x1=a.getX(i),z1=a.getZ(i),x2=a.getX(i+1),z2=a.getZ(i+1);if(Math.max(x1,x2)<g.minX||Math.min(x1,x2)>g.minX+g.nx*.5||Math.max(z1,z2)<g.minZ||Math.min(z1,z2)>g.minZ+g.nz*.5)continue;lines.push(...[x1-g.minX,z1-g.minZ,x2-g.minX,z2-g.minZ].map(v=>Math.round(v*1000)/1000));if(lines.length>160000)break;}if(lines.length&&lines.length<=160000)field.planLines=lines;field.planCut=numeric('cut',1,.2,1000);}
- try{localStorage.setItem(FIELD_KEY,JSON.stringify(field));}catch(e){if(!field.planLines)throw e;delete field.planLines;localStorage.setItem(FIELD_KEY,JSON.stringify(field));}
+ const width=g.nx*.5,depth=g.nz*.5,scale=3072/Math.max(width,depth);
+ const drawing=document.createElement('canvas');drawing.width=Math.max(1,Math.round(width*scale));drawing.height=Math.max(1,Math.round(depth*scale));
+ const pen=drawing.getContext('2d');pen.strokeStyle='#35443e';pen.lineWidth=Math.max(1.5,scale*.025);pen.lineCap='round';pen.lineJoin='round';pen.beginPath();let lineCount=0;
+ if(a)for(let i=0;i+1<a.count;i+=2){const x1=a.getX(i),z1=a.getZ(i),x2=a.getX(i+1),z2=a.getZ(i+1);if(Math.max(x1,x2)<g.minX||Math.min(x1,x2)>g.minX+width||Math.max(z1,z2)<g.minZ||Math.min(z1,z2)>g.minZ+depth)continue;pen.moveTo((x1-g.minX)*drawing.width/width,(z1-g.minZ)*drawing.height/depth);pen.lineTo((x2-g.minX)*drawing.width/width,(z2-g.minZ)*drawing.height/depth);lineCount++;if(lineCount%10000===0){pen.stroke();pen.beginPath();}}
+ pen.stroke();
+ if(!lineCount)throw Error('선택 범위에 실제 절단선이 없습니다. 바닥 높이와 평면 절단 높이를 확인하세요.');
+ field.planImage=drawing.toDataURL('image/png');field.planCount=lineCount;field.planCut=numeric('cut',1,.2,1000);
+ try{localStorage.setItem(FIELD_KEY,JSON.stringify(field));}catch(e){throw Error('도면 전송 저장 공간이 부족합니다. 분석 범위를 줄여 다시 전송하세요. 기존 데이터는 유지됩니다.');}
  localStorage.removeItem(PATH_KEY);sentField=field;
- linkNote(`전송 완료: ${g.nx*.5} × ${g.nz*.5}m / ${g.nx*g.nz}셀. Behavior Lab을 새 탭에서 열고 Import Design field를 누르세요.`);
+ linkNote(`도면 포함 전송 완료: ${g.nx*.5} × ${g.nz*.5}m / 절단선 ${lineCount.toLocaleString()}개. Behavior Lab에서 Import Design field를 다시 누르세요.`);
  }catch(e){linkNote(e.message);}};
 $('behaviorReceive').onclick=()=>{try{
  const f=sentField,r=JSON.parse(localStorage.getItem(PATH_KEY)||'null');
