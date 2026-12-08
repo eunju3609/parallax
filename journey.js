@@ -1,7 +1,12 @@
 const $=id=>document.getElementById(id),status=$('status');
 try{
 const THREE=await import('three');const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
-const scene=new THREE.Scene();scene.background=new THREE.Color(0xe7e8e2);scene.add(new THREE.HemisphereLight(0xffffff,0x999b91,2.4));const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(8,15,6);scene.add(sun);scene.add(new THREE.AmbientLight(0xffffff,0.55));
+const scene=new THREE.Scene();scene.background=new THREE.Color(0xe7e8e2);
+// Soft studio lighting from both sides, rather than a single dominant direction.
+scene.add(new THREE.HemisphereLight(0xffffff,0xe2e3e0,1.45));
+const sun=new THREE.DirectionalLight(0xffffff,1.05);sun.position.set(8,15,6);scene.add(sun);
+const fill=new THREE.DirectionalLight(0xffffff,.75);fill.position.set(-8,9,-6);scene.add(fill);
+scene.add(new THREE.AmbientLight(0xffffff,.55));
 const makeRenderer=host=>{const r=new THREE.WebGLRenderer({antialias:true});r.setPixelRatio(Math.min(devicePixelRatio,1.5));host.append(r.domElement);return r};
 const planHost=$('plan'),pr=makeRenderer(planHost),planCam=new THREE.OrthographicCamera(-10,10,10,-10,.01,10000);planCam.up.set(0,0,-1);planCam.layers.enable(1);
 const cutPlane=new THREE.Plane(new THREE.Vector3(0,-1,0),1);pr.clippingPlanes=[cutPlane];
@@ -34,6 +39,38 @@ function updateSection(){
 }
 // Supply missing normals on imported meshes; use flat normals for architectural edges.
 function ensureNormals(obj){obj.traverse(o=>{if(!o.isMesh||!o.geometry?.attributes.position||o.geometry.attributes.normal)return;const old=o.geometry;const g=old.index?old.toNonIndexed():old.clone();g.computeVertexNormals();o.geometry=g;});}
+// Presentation-only materials. Keep the original GLB materials and geometry intact.
+// Preserve the original face-side setting so switching appearance does not change ray intersections.
+const appearanceSources=new WeakMap(),appearanceVariants=new WeakMap();
+function softColor(source){
+ const c=source?.color?.isColor?source.color.clone():new THREE.Color(0xc8c8c2);
+ const lum=.2126*c.r+.7152*c.g+.0722*c.b;
+ const neutral=new THREE.Color(0xc7c8c3);
+ if(lum<.25){const goal=.2126*neutral.r+.7152*neutral.g+.0722*neutral.b;c.lerp(neutral,Math.min(1,(.25-lum)/Math.max(.001,goal-lum)));}
+ return c;
+}
+function appearanceMaterial(source,mode){
+ if(!source||mode==='original')return source;
+ let variants=appearanceVariants.get(source);if(!variants){variants={};appearanceVariants.set(source,variants);}
+ if(variants[mode])return variants[mode];
+ const clay=mode==='clay',color=clay?new THREE.Color(0xd4d4ce):softColor(source);
+ // Lambert diffuse shading avoids black metal/reflection-only surfaces without an environment map.
+ // An emissive floor preserves legibility even when texture or normals are unusually dark.
+ const mat=new THREE.MeshLambertMaterial({color,emissive:color,emissiveIntensity:clay ? .23 : .29,
+   map:clay?null:(source.map||null),alphaMap:source.alphaMap||null,
+   side:source.side,transparent:source.transparent,opacity:source.opacity,
+   alphaTest:source.alphaTest,depthWrite:source.depthWrite,depthTest:source.depthTest,
+   vertexColors:!clay&&!!source.vertexColors,flatShading:!!source.flatShading});
+ mat.name=(source.name||'Material')+' / '+mode;variants[mode]=mat;return mat;
+}
+function setAppearance(obj,mode){
+ obj.traverse(o=>{if(!o.isMesh||!o.material)return;
+  if(!appearanceSources.has(o))appearanceSources.set(o,o.material);
+  const source=appearanceSources.get(o);
+  o.material=Array.isArray(source)?source.map(m=>appearanceMaterial(m,mode)):appearanceMaterial(source,mode);
+ });
+}
+$('appearance').onchange=()=>{if(model&&!sampleActive)setAppearance(model,$('appearance').value);};
 // Bake a soft, directional architectural palette for the sample. MeshBasicMaterial
 // does not depend on GPU lighting, so all four views remain consistently legible.
 function styleSample(obj){
@@ -56,8 +93,8 @@ function checkPath(){if(!model||points.length<2){$('warning').textContent='';ret
 function resize(){const w=planHost.clientWidth,h=planHost.clientHeight;if(w&&h){pr.setSize(w,h,false);const a=w/h,half=Math.max(bounds.isEmpty()?6:bounds.getSize(new THREE.Vector3()).z*.58,(bounds.isEmpty()?12:bounds.getSize(new THREE.Vector3()).x)*.58/a,.3);planCam.left=-half*a;planCam.right=half*a;planCam.top=half;planCam.bottom=-half;planCam.updateProjectionMatrix()}const hf=numeric('fov',75,30,120)*Math.PI/180;for(const {host,renderer,camera} of eyes){const w=host.clientWidth,h=host.clientHeight;if(!w||!h)continue;renderer.setSize(w,h,false);const newAspect=w/h;if(Math.abs(camera.aspect-newAspect)>0.005&&results)clearAnalysis('화면 비율이 변경되었습니다. 다시 분석하세요.');camera.aspect=newAspect;camera.fov=2*Math.atan(Math.tan(hf/2)/camera.aspect)*180/Math.PI;camera.updateProjectionMatrix()}}
 function setPlan(){planCam.position.set(center.x,bounds.max.y+span+10,center.z);planCam.lookAt(center.x,floor(),center.z);planCam.far=span*100+100;planCam.updateProjectionMatrix();planCam.updateMatrixWorld();cutPlane.constant=floor()+numeric('cut',1,.2,1000);resize();updateSection()}
 function defaultPath(){if(!sampleActive)return;points=[[-4,0],[-1,0],[-1,3.4],[0.75,3.4],[0.75,1.8],[3.4,1.8]].map(p=>floorPoint(...p));at=0;playing=false;rebuild()}
-function dispose(obj){obj.traverse(o=>{if(o.isMesh){o.geometry?.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material]){if(!m)continue;for(const v of Object.values(m))if(v?.isTexture)v.dispose();m.dispose()}}})}
-async function load(buffer,name,isSample){const ticket=++seq;status.textContent='모델 읽는 중…';try{const g=await loader.parseAsync(buffer,'');if(ticket!==seq){dispose(g.scene);return}const next=g.scene;if(isSample)styleSample(next);else ensureNormals(next);next.updateMatrixWorld(true);const b=new THREE.Box3().setFromObject(next);if(b.isEmpty())throw Error('형상이 없는 모델입니다.');resetDesign();selectMode(false);setTarget(null);if(model){scene.remove(model);dispose(model)}model=next;scene.add(model);bounds.copy(b);b.getCenter(center);const s=b.getSize(new THREE.Vector3());span=Math.max(s.x,s.y,s.z,.1);sampleActive=isSample;$('default').disabled=!isSample;$('floor').value=isSample?0:Number(b.min.y.toFixed(3));points=[];at=0;playing=false;setPlan();rebuild();if(isSample){defaultPath();let sampleTarget=null;model.traverse(o=>{if(o.isMesh&&o.name.toLowerCase()==='target')sampleTarget=o;});setTarget(sampleTarget);}fitVolume();volumeDirty=true;status.textContent=`불러오기 완료: ${name} / ${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} m`;}catch(e){if(ticket===seq)status.textContent='모델 오류: '+e.message}}
+function dispose(obj){const geoms=new Set(),mats=new Set(),textures=new Set();obj.traverse(o=>{if(!o.isMesh)return;if(o.geometry)geoms.add(o.geometry);const original=appearanceSources.get(o)||o.material;for(const m of Array.isArray(original)?original:[original]){if(!m)continue;mats.add(m);const variants=appearanceVariants.get(m);if(variants)for(const v of Object.values(variants))mats.add(v);}for(const m of Array.isArray(o.material)?o.material:[o.material])if(m)mats.add(m);});for(const g of geoms)g.dispose();for(const m of mats){for(const v of Object.values(m))if(v?.isTexture)textures.add(v);m.dispose();}for(const t of textures)t.dispose();}
+async function load(buffer,name,isSample){const ticket=++seq;status.textContent='모델 읽는 중…';try{const g=await loader.parseAsync(buffer,'');if(ticket!==seq){dispose(g.scene);return}const next=g.scene;if(isSample)styleSample(next);else{ensureNormals(next);setAppearance(next,$('appearance').value);}next.updateMatrixWorld(true);const b=new THREE.Box3().setFromObject(next);if(b.isEmpty())throw Error('형상이 없는 모델입니다.');resetDesign();selectMode(false);setTarget(null);if(model){scene.remove(model);dispose(model)}model=next;scene.add(model);bounds.copy(b);b.getCenter(center);const s=b.getSize(new THREE.Vector3());span=Math.max(s.x,s.y,s.z,.1);sampleActive=isSample;$('appearance').disabled=isSample;$('default').disabled=!isSample;$('floor').value=isSample?0:Number(b.min.y.toFixed(3));points=[];at=0;playing=false;setPlan();rebuild();if(isSample){defaultPath();let sampleTarget=null;model.traverse(o=>{if(o.isMesh&&o.name.toLowerCase()==='target')sampleTarget=o;});setTarget(sampleTarget);}fitVolume();volumeDirty=true;status.textContent=`불러오기 완료: ${name} / ${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} m`;}catch(e){if(ticket===seq)status.textContent='모델 오류: '+e.message}}
 async function sample(){try{const r=await fetch('./sample.glb');if(!r.ok)throw Error('sample.glb가 같은 폴더에 없습니다.');await load(await r.arrayBuffer(),'sample.glb',true)}catch(e){status.textContent=e.message}}
 
 // v0.4: measure line-of-sight to area-distributed samples on a selected mesh.
