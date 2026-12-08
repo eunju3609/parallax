@@ -57,16 +57,16 @@ function resize(){const w=planHost.clientWidth,h=planHost.clientHeight;if(w&&h){
 function setPlan(){planCam.position.set(center.x,bounds.max.y+span+10,center.z);planCam.lookAt(center.x,floor(),center.z);planCam.far=span*100+100;planCam.updateProjectionMatrix();planCam.updateMatrixWorld();cutPlane.constant=floor()+numeric('cut',1,.2,1000);resize();updateSection()}
 function defaultPath(){if(!sampleActive)return;points=[[-4,0],[-1,0],[-1,3.4],[0.75,3.4],[0.75,1.8],[3.4,1.8]].map(p=>floorPoint(...p));at=0;playing=false;rebuild()}
 function dispose(obj){obj.traverse(o=>{if(o.isMesh){o.geometry?.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material]){if(!m)continue;for(const v of Object.values(m))if(v?.isTexture)v.dispose();m.dispose()}}})}
-async function load(buffer,name,isSample){const ticket=++seq;status.textContent='모델 읽는 중…';try{const g=await loader.parseAsync(buffer,'');if(ticket!==seq){dispose(g.scene);return}const next=g.scene;if(isSample)styleSample(next);else ensureNormals(next);next.updateMatrixWorld(true);const b=new THREE.Box3().setFromObject(next);if(b.isEmpty())throw Error('형상이 없는 모델입니다.');selectMode(false);setTarget(null);if(model){scene.remove(model);dispose(model)}model=next;scene.add(model);bounds.copy(b);b.getCenter(center);const s=b.getSize(new THREE.Vector3());span=Math.max(s.x,s.y,s.z,.1);sampleActive=isSample;$('default').disabled=!isSample;$('floor').value=isSample?0:Number(b.min.y.toFixed(3));points=[];at=0;playing=false;setPlan();rebuild();if(isSample){defaultPath();let sampleTarget=null;model.traverse(o=>{if(o.isMesh&&o.name.toLowerCase()==='target')sampleTarget=o;});setTarget(sampleTarget);}status.textContent=`불러오기 완료: ${name} / ${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} m`;}catch(e){if(ticket===seq)status.textContent='모델 오류: '+e.message}}
+async function load(buffer,name,isSample){const ticket=++seq;status.textContent='모델 읽는 중…';try{const g=await loader.parseAsync(buffer,'');if(ticket!==seq){dispose(g.scene);return}const next=g.scene;if(isSample)styleSample(next);else ensureNormals(next);next.updateMatrixWorld(true);const b=new THREE.Box3().setFromObject(next);if(b.isEmpty())throw Error('형상이 없는 모델입니다.');resetDesign();selectMode(false);setTarget(null);if(model){scene.remove(model);dispose(model)}model=next;scene.add(model);bounds.copy(b);b.getCenter(center);const s=b.getSize(new THREE.Vector3());span=Math.max(s.x,s.y,s.z,.1);sampleActive=isSample;$('default').disabled=!isSample;$('floor').value=isSample?0:Number(b.min.y.toFixed(3));points=[];at=0;playing=false;setPlan();rebuild();if(isSample){defaultPath();let sampleTarget=null;model.traverse(o=>{if(o.isMesh&&o.name.toLowerCase()==='target')sampleTarget=o;});setTarget(sampleTarget);}fitVolume();volumeDirty=true;status.textContent=`불러오기 완료: ${name} / ${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} m`;}catch(e){if(ticket===seq)status.textContent='모델 오류: '+e.message}}
 async function sample(){try{const r=await fetch('./sample.glb');if(!r.ok)throw Error('sample.glb가 같은 폴더에 없습니다.');await load(await r.arrayBuffer(),'sample.glb',true)}catch(e){status.textContent=e.message}}
 
 // v0.4: measure line-of-sight to area-distributed samples on a selected mesh.
 let target=null,targetSamples=[],targetBox=null,picking=false,results=null,analysisToken=0;
-const names=['ADULT','CHILD','WHEELCHAIR'],colors=['#628775','#bf8c55','#7896ac'];
+const names=['ADULT','CHILD','WHEELCHAIR'],colors=['#527e9b','#d48a50','#789278'];
 const sightRay=new THREE.Raycaster();
 const formatM=x=>x==null?'미가시':x.toFixed(2)+' m';
 function clearAnalysis(message='조건이 변경되었습니다. 다시 분석하세요.'){
- analysisToken++;results=null;invalidateStory();$('run').disabled=!target||total<.02;$('csv').disabled=true;$('analysisStatus').textContent=message;
+ volumeDirty=true;analysisToken++;results=null;invalidateStory();$('run').disabled=!target||total<.02;$('csv').disabled=true;$('analysisStatus').textContent=message;
  for(let i=0;i<3;i++){$('first'+i).textContent='—';$('rate'+i).textContent='—';} $('gap').textContent='—';drawChart();
 }
 function targetSurface(mesh){
@@ -98,7 +98,7 @@ function rateAt(d,i){
 }
 function updateAnalysisReadout(){if(!results||total<.02)return;const k=Math.min(results.rows.length-1,Math.max(0,Math.round(at/total*(results.rows.length-1))));for(let i=0;i<3;i++)$('rate'+i).textContent=results.rows[k].rates[i].toFixed(1)+'%';drawChart();}
 function drawChart(){const svg=$('visibilityChart');if(!svg)return;const W=720,H=175,L=42,R=16,T=13,B=30,plotW=W-L-R,plotH=H-T-B;let content='';for(const n of [0,25,50,75,100]){const y=T+(100-n)/100*plotH;content+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#aab0a5" opacity=".32"/><text x="${L-7}" y="${y+4}" text-anchor="end" fill="currentColor" font-size="10">${n}%</text>`;}
- if(results){for(let i=0;i<3;i++){const pts=results.rows.map(r=>`${L+r.d/total*plotW},${T+(100-r.rates[i])/100*plotH}`).join(' ');content+=`<polyline points="${pts}" stroke="${['#d6f779','#f3ac78','#91bafa'][i]}" stroke-width="2" fill="none"/>`;const first=results.first[i];if(first!=null){const x=L+first/total*plotW;content+=`<line x1="${x}" x2="${x}" y1="${T}" y2="${T+plotH}" stroke="${['#d6f779','#f3ac78','#91bafa'][i]}" stroke-dasharray="3 4" opacity=".65"/>`;}}const x=L+at/total*plotW;content+=`<line x1="${x}" x2="${x}" y1="${T}" y2="${T+plotH}" stroke="currentColor" stroke-width="1.2"/>`;}
+ if(results){for(let i=0;i<3;i++){const pts=results.rows.map(r=>`${L+r.d/total*plotW},${T+(100-r.rates[i])/100*plotH}`).join(' ');content+=`<polyline points="${pts}" stroke="${colors[i]}" stroke-width="2" fill="none"/>`;const first=results.first[i];if(first!=null){const x=L+first/total*plotW;content+=`<line x1="${x}" x2="${x}" y1="${T}" y2="${T+plotH}" stroke="${colors[i]}" stroke-dasharray="3 4" opacity=".65"/>`;}}const x=L+at/total*plotW;content+=`<line x1="${x}" x2="${x}" y1="${T}" y2="${T+plotH}" stroke="currentColor" stroke-width="1.2"/>`;}
  else content+=`<text x="${W/2}" y="${H/2}" text-anchor="middle" font-size="12" fill="currentColor" opacity=".65">분석 실행 후 그래프 표시</text>`;
  content+=`<text x="${L}" y="${H-8}" fill="currentColor" font-size="10">0 m</text><text x="${W-R}" y="${H-8}" text-anchor="end" fill="currentColor" font-size="10">${total.toFixed(2)} m</text>`;svg.innerHTML=content;
 }
@@ -167,5 +167,59 @@ $('storySave').onclick=()=>{if($('storySave').disabled)return;$('storyCanvas').t
 
 pr.domElement.addEventListener('pointerup',e=>{if(!model||e.button!==0)return;const r=pr.domElement.getBoundingClientRect();mouse.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(mouse,planCam);const p=ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-floor()),new THREE.Vector3());if(!p)return;if(p.x<bounds.min.x||p.x>bounds.max.x||p.z<bounds.min.z||p.z>bounds.max.z){$('warning').textContent='모델 외곽 범위 안에 경로를 지정하세요.';return}if(points.length&&p.distanceTo(points[points.length-1])<.02)return;playing=false;points.push(p);rebuild()});
 $('file').onchange=async e=>{const f=e.target.files[0];if(f)try{await load(await f.arrayBuffer(),f.name,false)}catch(err){status.textContent=err.message}e.target.value=''};$('sample').onclick=sample;$('default').onclick=defaultPath;$('undo').onclick=()=>{playing=false;points.pop();rebuild()};$('clear').onclick=()=>{playing=false;points=[];at=0;rebuild()};$('reset').onclick=()=>{at=0;playing=false;updatePose()};$('play').onclick=()=>{if(!total)return;if(at>=total)at=0;playing=!playing;updatePose()};$('seek').oninput=e=>{playing=false;at=total*Number(e.target.value)/1000;updatePose()};$('floor').onchange=()=>{points.forEach(p=>p.y=floor());if(model)setPlan();rebuild()};$('cut').onchange=()=>{cutPlane.constant=floor()+numeric('cut',1,.2,1000);updateSection();invalidateStory();if(results)$('storyBuild').disabled=false;};for(let i=0;i<3;i++)$('h'+i).oninput=()=>{updatePose();clearAnalysis()};$('fov').oninput=()=>{resize();clearAnalysis()};
-new ResizeObserver(resize).observe(planHost);eyes.forEach(v=>new ResizeObserver(resize).observe(v.host));resize();updatePose();pr.setAnimationLoop(t=>{const dt=prior?Math.min(.1,(t-prior)/1000):0;prior=t;if(playing){at=Math.min(total,at+dt*Number($('speed').value));if(at>=total)playing=false;updatePose()}if(model){pr.render(scene,planCam);for(const {renderer,camera} of eyes)renderer.render(scene,camera)}});await sample();
+// v0.7: live visibility volumes and reversible object transforms.
+const {OrbitControls}=await import('three/addons/controls/OrbitControls.js');
+const volumeHost=$('volume'),vr=makeRenderer(volumeHost),vc=new THREE.PerspectiveCamera(45,1,.025,10000);vc.layers.enable(2);
+const orbit=new OrbitControls(vc,vr.domElement);orbit.enableDamping=true;orbit.dampingFactor=.12;
+const vg=new THREE.Group();vg.layers.set(2);scene.add(vg);
+const volumeRay=new THREE.Raycaster(),pickRay=new THREE.Raycaster(),volumeColors=[0x527e9b,0xd48a50,0x789278];
+let editObject=null,editPicking=false,editOutline=null,originals=new Map(),lastVolume=0,volumeDirty=true,lastVolumeKey='',editPending=false;
+function resizeVolume(){const w=volumeHost.clientWidth,h=volumeHost.clientHeight;if(w&&h){vr.setSize(w,h,false);vc.aspect=w/h;vc.updateProjectionMatrix();}}
+new ResizeObserver(resizeVolume).observe(volumeHost);resizeVolume();
+function fitVolume(){if(!model)return;orbit.target.copy(center);vc.position.copy(center).add(new THREE.Vector3(span*.88,span*.95,span*1.08));vc.near=Math.max(.005,span/5000);vc.far=span*100+100;vc.updateProjectionMatrix();orbit.update();}
+$('volFit').onclick=fitVolume;
+function clearVolumes(){for(const o of [...vg.children]){vg.remove(o);o.geometry?.dispose();o.material?.dispose();}}
+function drawVolume(i,q){
+ const origin=new THREE.Vector3(q.p.x,floor()+height(i),q.p.z),forward=q.dir.clone().setY(0).normalize(),right=new THREE.Vector3().crossVectors(forward,new THREE.Vector3(0,1,0)),up=new THREE.Vector3(0,1,0);
+ const nx=17,ny=11,range=Number($('volRange').value),th=Math.tan(numeric('fov',75,30,120)*Math.PI/360),tv=th/eyes[i].camera.aspect;
+ const vertices=[origin.x,origin.y,origin.z],indices=[],edges=[];let stopped=0;
+ for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
+  const dir=forward.clone().addScaledVector(right,(x/(nx-1)*2-1)*th).addScaledVector(up,(y/(ny-1)*2-1)*tv).normalize();
+  volumeRay.set(origin,dir);volumeRay.near=.005;volumeRay.far=range;const hit=volumeRay.intersectObject(model,true)[0];if(hit)stopped++;
+  const p=origin.clone().addScaledVector(dir,hit?Math.max(.005,hit.distance-.008):range);vertices.push(p.x,p.y,p.z);
+ }
+ const id=(x,y)=>1+y*nx+x;
+ for(let y=0;y<ny-1;y++)for(let x=0;x<nx-1;x++){const a=id(x,y),b=id(x+1,y),c=id(x+1,y+1),d=id(x,y+1);indices.push(a,b,c,a,c,d);}
+ const rim=[];for(let x=0;x<nx;x++)rim.push(id(x,0));for(let y=1;y<ny;y++)rim.push(id(nx-1,y));for(let x=nx-2;x>=0;x--)rim.push(id(x,ny-1));for(let y=ny-2;y>0;y--)rim.push(id(0,y));
+ for(let j=0;j<rim.length;j++){indices.push(0,rim[j],rim[(j+1)%rim.length]);edges.push(...vertices.slice(rim[j]*3,rim[j]*3+3),...vertices.slice(rim[(j+1)%rim.length]*3,rim[(j+1)%rim.length]*3+3));}
+ for(const k of [id(0,0),id(nx-1,0),id(nx-1,ny-1),id(0,ny-1)])edges.push(...vertices.slice(0,3),...vertices.slice(k*3,k*3+3));
+ const geom=new THREE.BufferGeometry();geom.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));geom.setIndex(indices);geom.computeBoundingSphere();
+ const surface=new THREE.Mesh(geom,new THREE.MeshBasicMaterial({color:volumeColors[i],transparent:true,opacity:.19,side:THREE.DoubleSide,depthWrite:false}));surface.layers.set(2);surface.renderOrder=10+i;vg.add(surface);
+ const eg=new THREE.BufferGeometry();eg.setAttribute('position',new THREE.Float32BufferAttribute(edges,3));const line=new THREE.LineSegments(eg,new THREE.LineBasicMaterial({color:volumeColors[i],transparent:true,opacity:.73,depthWrite:false}));line.layers.set(2);line.renderOrder=15+i;vg.add(line);
+ const dot=new THREE.Mesh(new THREE.SphereGeometry(Math.max(.04,span*.006),12,8),new THREE.MeshBasicMaterial({color:volumeColors[i]}));dot.position.copy(origin);dot.layers.set(2);vg.add(dot);
+ return stopped;
+}
+function refreshVolume(t){if(!model)return;const q=pose(at);const key=[at.toFixed(3),floor(),height(0),height(1),height(2),numeric('fov',75),eyes[0].camera.aspect,eyes[1].camera.aspect,eyes[2].camera.aspect].join('|');if(!volumeDirty&&key===lastVolumeKey)return;if(t-lastVolume<180)return;lastVolume=t;lastVolumeKey=key;volumeDirty=false;clearVolumes();if(!q){$('volumeStatus').textContent='평면도에 이동 경로를 지정하세요.';for(let i=0;i<3;i++)$('live'+i).textContent='—';return;}
+ let count=0;for(let i=0;i<3;i++){if($('vol'+i).checked){drawVolume(i,q);count++;} $('live'+i).textContent=target?rateAt(at,i).toFixed(1)+'%':'—';}
+ $('volumeStatus').textContent=`${count}개 시야체 / 각 187개 광선 / 최대 ${$('volRange').value}m · 근사 시야 경계`;
+}
+for(const id of ['vol0','vol1','vol2','volRange'])$(id).onchange=()=>{volumeDirty=true};
+function dropOutline(){if(editOutline){scene.remove(editOutline);editOutline.geometry.dispose();editOutline.material.dispose();editOutline=null;}}
+function outlineEdit(){dropOutline();if(editObject){editOutline=new THREE.Box3Helper(new THREE.Box3().setFromObject(editObject),0x9b552f);editOutline.layers.set(2);editOutline.material.depthTest=false;editOutline.renderOrder=30;scene.add(editOutline);}}
+function editMode(on){editPicking=on;$('editPick').setAttribute('aria-pressed',String(on));$('editPick').textContent=on?'선택 취소':'＋ 수정할 벽체 / 기둥 선택';$('volumeHint').textContent=on?'CLICK A WALL OR COLUMN':'DRAG TO ORBIT / SCROLL TO ZOOM';vr.domElement.style.cursor=on?'crosshair':'';if(on){playing=false;selectMode(false);updatePose();}}
+function editSelect(obj){editObject=obj;dropOutline();const controls=['editHeight','editX','editZ','editReset'];controls.forEach(id=>$(id).disabled=!obj);if(!obj){$('editName').textContent='입체 화면에서 독립된 메시를 선택하세요.';$('editHeightText').textContent='—';return;}
+ if(!originals.has(obj)){obj.updateWorldMatrix(true,false);const b=new THREE.Box3().setFromObject(obj);const h=b.max.y-b.min.y;if(h<.08){editSelect(null);$('editName').textContent='높이가 너무 낮은 요소입니다. 벽체나 기둥을 선택하세요.';return;} originals.set(obj,{local:obj.matrix.clone(),world:obj.matrixWorld.clone(),auto:obj.matrixAutoUpdate,base:b.min.y,h,x:0,z:0,current:h,changed:false});}
+ const o=originals.get(obj);$('editHeight').max=Math.max(4,Math.ceil(o.h*2));$('editHeight').min=Math.min(.1,o.h);$('editHeight').value=o.current;$('editHeightText').textContent=o.current.toFixed(2)+' m';$('editX').value=o.x;$('editZ').value=o.z;$('editName').textContent=(obj.name||'Unnamed mesh')+' · 원래 높이 '+o.h.toFixed(2)+' m';outlineEdit();}
+$('editPick').onclick=()=>editMode(!editPicking);
+let downXY=null;vr.domElement.addEventListener('pointerdown',e=>{downXY=[e.clientX,e.clientY]});vr.domElement.addEventListener('pointerup',e=>{if(!editPicking||!model||!downXY||Math.hypot(e.clientX-downXY[0],e.clientY-downXY[1])>5)return;const r=vr.domElement.getBoundingClientRect();vc.updateMatrixWorld(true);pickRay.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2),vc);const hit=pickRay.intersectObject(model,true).find(h=>h.object.isMesh);if(hit){editMode(false);editSelect(hit.object);}else $('editName').textContent='벽체 또는 기둥의 표면을 클릭하세요.';});
+function geometryChanged(){model.updateMatrixWorld(true);outlineEdit();updateSection();checkPath();if(target)setTarget(target);else clearAnalysis('설계가 변경되었습니다. 다시 분석하세요.');volumeDirty=true;updatePose();$('editResetAll').disabled=![...originals.values()].some(o=>o.changed);}
+function applyEdit(){if(!editObject||!model)return;const o=originals.get(editObject),h=numeric('editHeight',o.h,.01,1000),x=numeric('editX',0),z=numeric('editZ',0);o.current=h;o.x=x;o.z=z;o.changed=Math.abs(h-o.h)>1e-6||Math.abs(x)>1e-6||Math.abs(z)>1e-6;const k=h/o.h,transform=new THREE.Matrix4().makeScale(1,k,1);transform.setPosition(x,o.base*(1-k),z);editObject.parent.updateWorldMatrix(true,false);const local=editObject.parent.matrixWorld.clone().invert().multiply(transform).multiply(o.world);editObject.matrixAutoUpdate=false;editObject.matrix.copy(local);editObject.matrixWorldNeedsUpdate=true;$('editHeightText').textContent=h.toFixed(2)+' m';geometryChanged();}
+function scheduleEdit(){if(!editObject)return;$('editHeightText').textContent=Number($('editHeight').value).toFixed(2)+' m';if(editPending)return;editPending=true;requestAnimationFrame(()=>{editPending=false;applyEdit();});}
+$('editHeight').oninput=scheduleEdit;$('editX').onchange=applyEdit;$('editZ').onchange=applyEdit;
+function restore(obj,o){obj.matrix.copy(o.local);obj.matrixAutoUpdate=o.auto;if(o.auto)obj.matrix.decompose(obj.position,obj.quaternion,obj.scale);obj.matrixWorldNeedsUpdate=true;o.current=o.h;o.x=o.z=0;o.changed=false;}
+$('editReset').onclick=()=>{if(editObject){restore(editObject,originals.get(editObject));editSelect(editObject);geometryChanged();}};
+$('editResetAll').onclick=()=>{for(const [obj,o] of originals)restore(obj,o);if(editObject)editSelect(editObject);geometryChanged();};
+function resetDesign(){editMode(false);editSelect(null);originals.clear();$('editResetAll').disabled=true;clearVolumes();volumeDirty=true;lastVolumeKey='';}
+
+new ResizeObserver(resize).observe(planHost);eyes.forEach(v=>new ResizeObserver(resize).observe(v.host));resize();updatePose();pr.setAnimationLoop(t=>{const dt=prior?Math.min(.1,(t-prior)/1000):0;prior=t;if(playing){at=Math.min(total,at+dt*Number($('speed').value));if(at>=total)playing=false;updatePose()}if(model){refreshVolume(t);orbit.update();vr.render(scene,vc);pr.render(scene,planCam);for(const {renderer,camera} of eyes)renderer.render(scene,camera)}});await sample();
 }catch(e){status.textContent='3D 실행 오류: '+e.message+' / 인터넷 연결 및 WebGL 지원을 확인하세요.';console.error(e)}
