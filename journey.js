@@ -67,7 +67,7 @@ const sightRay=new THREE.Raycaster();
 const formatM=x=>x==null?'미가시':x.toFixed(2)+' m';
 function clearAnalysis(message='조건이 변경되었습니다. 다시 분석하세요.'){
  volumeDirty=true;analysisToken++;results=null;invalidateStory();$('run').disabled=!target||total<.02;$('csv').disabled=true;$('analysisStatus').textContent=message;
- for(let i=0;i<3;i++){$('first'+i).textContent='—';$('rate'+i).textContent='—';} $('gap').textContent='—';drawChart();
+ for(let i=0;i<3;i++){$('first'+i).textContent='—';$('rate'+i).textContent='—';} $('gap').textContent='—';drawChart();invalidateComparison();
 }
 function targetSurface(mesh){
  const g=mesh.geometry,p=g?.attributes.position,idx=g?.index;if(!p)return [];
@@ -104,7 +104,7 @@ function drawChart(){const svg=$('visibilityChart');if(!svg)return;const W=720,H
 }
 async function analyze(){if(!target||total<.02)return;selectMode(false);playing=false;updatePose();clearAnalysis('분석 시작');const token=++analysisToken;results=null;$('csv').disabled=true;$('run').disabled=true;const count=Math.min(121,Math.max(2,Math.ceil(total/.20)+1)),threshold=numeric('threshold',5,2.1,100),rows=[];const first=[null,null,null];
  model.updateMatrixWorld(true);for(let j=0;j<count;j++){if(token!==analysisToken)return;const d=j/(count-1)*total;const rates=names.map((_,i)=>rateAt(d,i));rows.push({d,rates});rates.forEach((v,i)=>{if(first[i]==null&&v>=threshold)first[i]=d;});if(j%2===0){$('analysisStatus').textContent=`분석 중 ${Math.round((j+1)/count*100)}% · ${j+1}/${count} 지점`;await new Promise(r=>setTimeout(r,0));}}
- if(token!==analysisToken)return;results={rows,first,threshold,interval:total/(count-1)};for(let i=0;i<3;i++)$('first'+i).textContent=formatM(first[i]);$('gap').textContent=first.every(v=>v!=null)?(Math.max(...first)-Math.min(...first)).toFixed(2)+' m':'비교 불가';$('analysisStatus').textContent=`분석 완료 · ${count}개 지점 / 간격 ${results.interval.toFixed(2)} m / 가시율 기준 ${threshold}%`; $('run').disabled=false;$('csv').disabled=false;$('storyBuild').disabled=false;$('storyStatus').textContent='장면 수를 선택하고 다이어그램을 생성하세요.';updateAnalysisReadout();}
+ if(token!==analysisToken)return;results={rows,first,threshold,interval:total/(count-1)};for(let i=0;i<3;i++)$('first'+i).textContent=formatM(first[i]);$('gap').textContent=first.every(v=>v!=null)?(Math.max(...first)-Math.min(...first)).toFixed(2)+' m':'비교 불가';$('analysisStatus').textContent=`분석 완료 · ${count}개 지점 / 간격 ${results.interval.toFixed(2)} m / 가시율 기준 ${threshold}%`; $('run').disabled=false;$('csv').disabled=false;$('storyBuild').disabled=false;$('storyStatus').textContent='장면 수를 선택하고 다이어그램을 생성하세요.';updateAnalysisReadout();syncComparison();}
 $('pick').onclick=()=>selectMode(!picking);$('run').onclick=()=>analyze().catch(e=>{clearAnalysis('분석 오류: '+e.message);console.error(e);});$('threshold').onchange=()=>clearAnalysis();$('csv').onclick=()=>{if(!results)return;const lines=['distance_m,adult_visible_pct,child_visible_pct,wheelchair_visible_pct',...results.rows.map(r=>[r.d.toFixed(4),...r.rates.map(x=>x.toFixed(3))].join(','))];const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='parallax-visibility.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 
 
@@ -219,7 +219,99 @@ $('editHeight').oninput=scheduleEdit;$('editX').onchange=applyEdit;$('editZ').on
 function restore(obj,o){obj.matrix.copy(o.local);obj.matrixAutoUpdate=o.auto;if(o.auto)obj.matrix.decompose(obj.position,obj.quaternion,obj.scale);obj.matrixWorldNeedsUpdate=true;o.current=o.h;o.x=o.z=0;o.changed=false;}
 $('editReset').onclick=()=>{if(editObject){restore(editObject,originals.get(editObject));editSelect(editObject);geometryChanged();}};
 $('editResetAll').onclick=()=>{for(const [obj,o] of originals)restore(obj,o);if(editObject)editSelect(editObject);geometryChanged();};
-function resetDesign(){editMode(false);editSelect(null);originals.clear();$('editResetAll').disabled=true;clearVolumes();volumeDirty=true;lastVolumeKey='';}
+function resetDesign(){resetComparison();editMode(false);editSelect(null);originals.clear();$('editResetAll').disabled=true;clearVolumes();volumeDirty=true;lastVolumeKey='';}
+
+
+// v0.9: controlled before/after comparison; no blind-spot feature.
+let beforeStudy=null,afterStudy=null;
+const cmpMessage=$('compareStatus');
+const initialCmpMessage='Run analysis를 실행하고, 비교할 이동 위치에서 Save before를 누르세요.';
+function comparisonKey(){
+ if(!model||!target)return '';
+ target.updateWorldMatrix(true,false);
+ const round=v=>Number(v.toFixed(5));
+ return JSON.stringify([model.uuid,target.uuid,target.matrixWorld.elements.map(round),points.map(p=>[round(p.x),round(p.z)]),floor(),[0,1,2].map(height),numeric('fov',75,30,120),numeric('threshold',5,2.1,100),eyes.map(e=>round(e.camera.aspect))]);
+}
+function invalidateComparison(){
+ if(afterStudy){afterStudy=null;renderComparison();}
+ syncComparison();
+}
+function syncComparison(){
+ const ready=!!(results&&target&&total>.02);
+ $('saveBefore').disabled=!ready;
+ const match=!!beforeStudy&&comparisonKey()===beforeStudy.key;
+ $('saveAfter').disabled=!ready||!match;
+ $('compareReset').disabled=!beforeStudy;
+ $('compareCsv').disabled=!afterStudy;
+ if(!beforeStudy){cmpMessage.textContent=initialCmpMessage;return;}
+ if(!match){cmpMessage.textContent='비교 조건이 달라졌습니다. 같은 동선·눈높이·시야각·대상·화면 비율을 복원하거나 Save before로 새 기준을 저장하세요.';return;}
+ if(!ready){cmpMessage.textContent='기준 설계 저장됨. Design Live로 수정한 다음 Run analysis를 다시 실행하세요.';return;}
+ cmpMessage.textContent=afterStudy?'동일 조건의 비교가 저장되었습니다. Δ = After − Before.':'기준 설계 저장됨. 수정 설계 분석 후 Capture after를 누르세요.';
+}
+function meanRate(rows,i){
+ if(rows.length<2)return rows[0]?.rates[i]??0;
+ let sum=0;for(let k=1;k<rows.length;k++)sum+=(rows[k].d-rows[k-1].d)*(rows[k].rates[i]+rows[k-1].rates[i])/2;
+ return sum/(rows.at(-1).d-rows[0].d||1);
+}
+function studyGap(first){return first.every(Number.isFinite)?Math.max(...first)-Math.min(...first):null;}
+function captureStudy(reference){
+ if(!results||!target||!model)throw Error('먼저 분석을 실행하세요.');
+ if(editPending)throw Error('설계 수정이 완료된 뒤 다시 시도하세요.');
+ const savedAt=at,outlineVisible=editOutline?.visible;
+ playing=false;
+ const captureAt=reference?.at??at;
+ const camera=reference?.camera.clone()??vc.clone();
+ // Store the exact original camera and volume settings for the after image.
+ const selected=reference?.selected??[0,1,2].filter(i=>$('vol'+i).checked);
+ const range=reference?.range??$('volRange').value;
+ const oldRange=$('volRange').value;
+ const snapshot={key:comparisonKey(),at:captureAt,camera,selected,range,rows:results.rows.map(r=>({d:r.d,rates:[...r.rates]})),first:[...results.first],threshold:results.threshold,interval:results.interval,length:total,targetName:target.name||'Selected mesh',pathWarning:$('warning').textContent};
+ snapshot.means=[0,1,2].map(i=>meanRate(snapshot.rows,i));snapshot.gap=studyGap(snapshot.first);
+ // Only render into the existing renderers. Read each image immediately, then restore live pose.
+ try{
+  at=captureAt;updatePose();clearVolumes();$('volRange').value=range;
+  const q=pose(at);if(q)for(const i of selected)drawVolume(i,q);
+  if(editOutline)editOutline.visible=false;
+  camera.updateMatrixWorld(true);vr.render(scene,camera);snapshot.volume=vr.domElement.toDataURL('image/png');
+  snapshot.eyes=eyes.map(({renderer,camera})=>{renderer.render(scene,camera);return renderer.domElement.toDataURL('image/png');});
+  if(snapshot.volume==='data:,'||snapshot.eyes.includes('data:,'))throw Error('렌더링 화면을 캡처할 수 없습니다.');
+ }finally{
+  $('volRange').value=oldRange;if(editOutline)editOutline.visible=outlineVisible;
+  at=savedAt;clearVolumes();volumeDirty=true;lastVolume=0;updatePose();
+ }
+ return snapshot;
+}
+function showStudy(study,prefix){
+ const picture=$(prefix+'Picture'),views=$(prefix+'Eyes');picture.replaceChildren();views.replaceChildren();
+ if(!study){const p=document.createElement('span');p.textContent=prefix==='before'?'기준 설계의 3D 시야체':'변경 설계의 3D 시야체';picture.append(p);$(prefix+'Meta').textContent=prefix==='before'?'기준 설계 저장 전':'수정 설계 분석 전';return;}
+ const img=document.createElement('img');img.src=study.volume;img.alt=prefix+' 3D 시야체';picture.append(img);
+ $(prefix+'Meta').textContent=`${study.at.toFixed(2)} m 지점 · 대상 ${study.targetName} · 시야 거리 ${study.range}m`+(study.pathWarning.startsWith('주의')?' · 경로 교차 주의':'');
+ for(let i=0;i<3;i++){const box=document.createElement('div'),label=document.createElement('small'),im=document.createElement('img');label.textContent=names[i];label.style.color=colors[i];im.src=study.eyes[i];im.alt=prefix+' '+names[i]+' 시점';box.append(label,im);views.append(box);}
+}
+const signed=(x,d=2)=>x==null?'—':(Math.abs(x)<Math.pow(10,-d)/2?'':x>0?'+':'')+x.toFixed(d);
+function renderComparison(){
+ showStudy(beforeStudy,'before');showStudy(afterStudy,'after');
+ const b=beforeStudy,a=afterStudy,body=$('compareBody');body.replaceChildren();
+ for(let i=0;i<3;i++){
+  const tr=document.createElement('tr'),name=document.createElement('th');name.scope='row';name.style.color=colors[i];name.textContent=names[i];tr.append(name);
+  const vals=[b?formatM(b.first[i]):'—',a?formatM(a.first[i]):'—',b&&a&&b.first[i]!=null&&a.first[i]!=null?signed(a.first[i]-b.first[i]):'—',b?b.means[i].toFixed(1):'—',a?a.means[i].toFixed(1):'—',b&&a?signed(a.means[i]-b.means[i],1):'—'];
+  for(const val of vals){const td=document.createElement('td');td.textContent=val;tr.append(td);}body.append(tr);
+ }
+ $('compareGap').textContent=b&&a?`${formatM(b.gap)} → ${formatM(a.gap)}`:b?formatM(b.gap):'—';
+ if(b&&a&&(b.gap==null||a.gap==null))$('compareGap').textContent='비교 불가';
+ $('compareGapDelta').textContent=b&&a&&b.gap!=null&&a.gap!=null?`Δ ${signed(a.gap-b.gap)} m`:'세 이용자 모두 최초 가시 지점이 있어야 비교할 수 있습니다.';
+ const L=42,R=16,T=12,B=27,W=720,H=180,plotW=W-L-R,plotH=H-T-B;
+ let html='';for(const n of [0,25,50,75,100]){const y=T+(100-n)/100*plotH;html+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#d5d3ca"/><text x="${L-7}" y="${y+4}" text-anchor="end" font-size="10" fill="currentColor">${n}%</text>`;}
+ for(const [study,dashed] of [[b,true],[a,false]])if(study)for(let i=0;i<3;i++){const pts=study.rows.map(r=>`${L+r.d/study.length*plotW},${T+(100-r.rates[i])/100*plotH}`).join(' ');html+=`<polyline points="${pts}" stroke="${colors[i]}" stroke-width="2" fill="none" ${dashed?'stroke-dasharray="5 4" opacity=".7"':''}/>`;}
+ if(!b)html+=`<text x="360" y="90" text-anchor="middle" font-size="12" fill="currentColor">Save before to begin</text>`;
+ html+=`<text x="${L}" y="${H-7}" font-size="10" fill="currentColor">0 m</text><text x="${W-R}" y="${H-7}" text-anchor="end" font-size="10" fill="currentColor">${b?b.length.toFixed(2):'—'} m</text>`;$('compareChart').innerHTML=html;
+}
+function resetComparison(){beforeStudy=null;afterStudy=null;renderComparison();syncComparison();}
+$('saveBefore').onclick=()=>{try{if(beforeStudy&&!confirm('기존 기준 설계를 새 기준으로 바꿀까요?'))return;const study=captureStudy(null);beforeStudy=study;afterStudy=null;renderComparison();syncComparison();}catch(e){cmpMessage.textContent='저장 오류: '+e.message;console.error(e);}};
+$('saveAfter').onclick=()=>{try{if(!beforeStudy||comparisonKey()!==beforeStudy.key)throw Error('동일한 분석 조건을 복원하세요.');afterStudy=captureStudy(beforeStudy);renderComparison();syncComparison();}catch(e){cmpMessage.textContent='비교 오류: '+e.message;console.error(e);}};
+$('compareReset').onclick=resetComparison;
+$('compareCsv').onclick=()=>{if(!beforeStudy||!afterStudy)return;const b=beforeStudy,a=afterStudy;const lines=['distance_m,adult_before_pct,adult_after_pct,child_before_pct,child_after_pct,wheelchair_before_pct,wheelchair_after_pct',...b.rows.map((r,k)=>[r.d.toFixed(4),...r.rates.flatMap((v,i)=>[v.toFixed(3),a.rows[k].rates[i].toFixed(3)])].join(','))];const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));const link=document.createElement('a');link.href=url;link.download='parallax-before-after.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+renderComparison();syncComparison();
 
 new ResizeObserver(resize).observe(planHost);eyes.forEach(v=>new ResizeObserver(resize).observe(v.host));resize();updatePose();pr.setAnimationLoop(t=>{const dt=prior?Math.min(.1,(t-prior)/1000):0;prior=t;if(playing){at=Math.min(total,at+dt*Number($('speed').value));if(at>=total)playing=false;updatePose()}if(model){refreshVolume(t);orbit.update();vr.render(scene,vc);pr.render(scene,planCam);for(const {renderer,camera} of eyes)renderer.render(scene,camera)}});await sample();
 }catch(e){status.textContent='3D 실행 오류: '+e.message+' / 인터넷 연결 및 WebGL 지원을 확인하세요.';console.error(e)}
