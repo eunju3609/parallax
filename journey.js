@@ -67,7 +67,7 @@ const sightRay=new THREE.Raycaster();
 const formatM=x=>x==null?'미가시':x.toFixed(2)+' m';
 function clearAnalysis(message='조건이 변경되었습니다. 다시 분석하세요.'){
  volumeDirty=true;analysisToken++;results=null;invalidateStory();$('run').disabled=!target||total<.02;$('csv').disabled=true;$('analysisStatus').textContent=message;
- for(let i=0;i<3;i++){$('first'+i).textContent='—';$('rate'+i).textContent='—';} $('gap').textContent='—';drawChart();invalidateComparison();
+ for(let i=0;i<3;i++){$('first'+i).textContent='—';$('rate'+i).textContent='—';} $('gap').textContent='—';drawChart();invalidateComparison();refreshDNA(true);
 }
 function targetSurface(mesh){
  const g=mesh.geometry,p=g?.attributes.position,idx=g?.index;if(!p)return [];
@@ -104,7 +104,7 @@ function drawChart(){const svg=$('visibilityChart');if(!svg)return;const W=720,H
 }
 async function analyze(){if(!target||total<.02)return;selectMode(false);playing=false;updatePose();clearAnalysis('분석 시작');const token=++analysisToken;results=null;$('csv').disabled=true;$('run').disabled=true;const count=Math.min(121,Math.max(2,Math.ceil(total/.20)+1)),threshold=numeric('threshold',5,2.1,100),rows=[];const first=[null,null,null];
  model.updateMatrixWorld(true);for(let j=0;j<count;j++){if(token!==analysisToken)return;const d=j/(count-1)*total;const rates=names.map((_,i)=>rateAt(d,i));rows.push({d,rates});rates.forEach((v,i)=>{if(first[i]==null&&v>=threshold)first[i]=d;});if(j%2===0){$('analysisStatus').textContent=`분석 중 ${Math.round((j+1)/count*100)}% · ${j+1}/${count} 지점`;await new Promise(r=>setTimeout(r,0));}}
- if(token!==analysisToken)return;results={rows,first,threshold,interval:total/(count-1)};for(let i=0;i<3;i++)$('first'+i).textContent=formatM(first[i]);$('gap').textContent=first.every(v=>v!=null)?(Math.max(...first)-Math.min(...first)).toFixed(2)+' m':'비교 불가';$('analysisStatus').textContent=`분석 완료 · ${count}개 지점 / 간격 ${results.interval.toFixed(2)} m / 가시율 기준 ${threshold}%`; $('run').disabled=false;$('csv').disabled=false;$('storyBuild').disabled=false;$('storyStatus').textContent='장면 수를 선택하고 다이어그램을 생성하세요.';updateAnalysisReadout();syncComparison();}
+ if(token!==analysisToken)return;results={rows,first,threshold,interval:total/(count-1)};for(let i=0;i<3;i++)$('first'+i).textContent=formatM(first[i]);$('gap').textContent=first.every(v=>v!=null)?(Math.max(...first)-Math.min(...first)).toFixed(2)+' m':'비교 불가';$('analysisStatus').textContent=`분석 완료 · ${count}개 지점 / 간격 ${results.interval.toFixed(2)} m / 가시율 기준 ${threshold}%`; $('run').disabled=false;$('csv').disabled=false;$('storyBuild').disabled=false;$('storyStatus').textContent='장면 수를 선택하고 다이어그램을 생성하세요.';updateAnalysisReadout();syncComparison();refreshDNA(true);}
 $('pick').onclick=()=>selectMode(!picking);$('run').onclick=()=>analyze().catch(e=>{clearAnalysis('분석 오류: '+e.message);console.error(e);});$('threshold').onchange=()=>clearAnalysis();$('csv').onclick=()=>{if(!results)return;const lines=['distance_m,adult_visible_pct,child_visible_pct,wheelchair_visible_pct',...results.rows.map(r=>[r.d.toFixed(4),...r.rates.map(x=>x.toFixed(3))].join(','))];const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='parallax-visibility.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 
 
@@ -313,5 +313,58 @@ $('compareReset').onclick=resetComparison;
 $('compareCsv').onclick=()=>{if(!beforeStudy||!afterStudy)return;const b=beforeStudy,a=afterStudy;const lines=['distance_m,adult_before_pct,adult_after_pct,child_before_pct,child_after_pct,wheelchair_before_pct,wheelchair_after_pct',...b.rows.map((r,k)=>[r.d.toFixed(4),...r.rates.flatMap((v,i)=>[v.toFixed(3),a.rows[k].rates[i].toFixed(3)])].join(','))];const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));const link=document.createElement('a');link.href=url;link.download='parallax-before-after.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 renderComparison();syncComparison();
 
-new ResizeObserver(resize).observe(planHost);eyes.forEach(v=>new ResizeObserver(resize).observe(v.host));resize();updatePose();pr.setAnimationLoop(t=>{const dt=prior?Math.min(.1,(t-prior)/1000):0;prior=t;if(playing){at=Math.min(total,at+dt*Number($('speed').value));if(at>=total)playing=false;updatePose()}if(model){refreshVolume(t);orbit.update();vr.render(scene,vc);pr.render(scene,planCam);for(const {renderer,camera} of eyes)renderer.render(scene,camera)}});await sample();
+// v1.0: spatial DNA, a 3D projection of measured target visibility.
+const dnaCanvas=$('dnaCanvas');
+let dnaYaw=-24,dnaPitch=28,dnaKey='',dnaDrag=null;
+function dnaRender(canvas=dnaCanvas,scale=1){
+ const W=1440,H=650,c=canvas.getContext('2d');canvas.width=W*scale;canvas.height=H*scale;c.scale(scale,scale);
+ const ink='#26312e',muted='#626c64',paper='#f9f8f4';c.fillStyle=paper;c.fillRect(0,0,W,H);
+ const text=(s,x,y,size=17,color=ink,align='left',font='400')=>{c.fillStyle=color;c.font=`${font} ${size}px Arial, sans-serif`;c.textAlign=align;c.textBaseline='alphabetic';c.fillText(s,x,y);};
+ const line=(a,b,color='#d7d8d0',width=1,dash=[])=>{c.beginPath();c.moveTo(...a);c.lineTo(...b);c.strokeStyle=color;c.lineWidth=width;c.setLineDash(dash);c.stroke();c.setLineDash([]);};
+ text('PARALLAX / SPATIAL DNA',42,45,19,ink,'left','700');text('TARGET VISIBILITY / DISTANCE PROFILE',1398,45,15,muted,'right');
+ if(!results){text('Run analysis to generate the spatial profile.',W/2,H/2,25,muted,'center');return;}
+ const active=[0,1,2].filter(i=>$('dna'+i).checked),rows=results.rows;
+ const yaw=dnaYaw*Math.PI/180,pitch=dnaPitch*Math.PI/180,cs=Math.cos(yaw),sn=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+ // x = normalized distance; y = visibility percentage; z = categorical observer lane.
+ const xyz=(x,y,z)=>{const X=(x-.5)*960,Z=(z-1)*120,Y=y*260;const xx=X*cs-Z*sn,zz=X*sn+Z*cs;return [xx,-Y*cp+zz*sp,zz*cp+Y*sp];};
+ const bounds3=[];for(const x of [0,1])for(const y of [0,1])for(const z of [-.42,2.42])bounds3.push(xyz(x,y,z));
+ const minX=Math.min(...bounds3.map(p=>p[0])),maxX=Math.max(...bounds3.map(p=>p[0])),minY=Math.min(...bounds3.map(p=>p[1])),maxY=Math.max(...bounds3.map(p=>p[1]));
+ const k=Math.min(1080/(maxX-minX),400/(maxY-minY));
+ const P=(x,y,z)=>{const a=xyz(x,y,z);return [720+(a[0]-(minX+maxX)/2)*k,315+(a[1]-(minY+maxY)/2)*k,a[2]];};
+ const seg=(a,b,col,w=1,d=[])=>line(P(...a).slice(0,2),P(...b).slice(0,2),col,w,d);
+ const poly=(pts,fill,stroke,width=1)=>{c.beginPath();pts.forEach((p,j)=>{const [x,y]=P(...p);if(j)c.lineTo(x,y);else c.moveTo(x,y);});c.closePath();c.fillStyle=fill;c.fill();if(stroke){c.strokeStyle=stroke;c.lineWidth=width;c.stroke();}};
+ const label=(s,p,size=15,col=muted,align='center',dy=0)=>{const a=P(...p);text(s,a[0],a[1]+dy,size,col,align);};
+ poly([[0,0,-.42],[1,0,-.42],[1,0,2.42],[0,0,2.42]],'#eeeee8','#d5d7cf');
+ for(let j=0;j<=5;j++){const t=j/5;seg([t,0,-.42],[t,0,2.42],'#c8ccc3');label((t*total).toFixed(1)+' m',[t,0,2.57],15,muted,'center',18);}
+ for(let i=0;i<3;i++){seg([0,0,i],[1,0,i],'#b8beb4');label(names[i],[0,0,i],14,colors[i],'right',-7);}
+ for(const v of [0,.25,.5,.75,1]){seg([0,v,-.42],[1,v,-.42],'#d2d5cd',1,[4,5]);label(Math.round(v*100)+'%',[0,v,-.52],15,muted,'right');}
+ seg([0,0,-.42],[0,1,-.42],ink,1.3);
+ // Sort each quadrilateral by depth; farther faces are painted first.
+ const faces=[];for(const i of active){for(let j=1;j<rows.length;j++){const a=rows[j-1],b=rows[j],x=a.d/total,u=b.d/total,y=a.rates[i]/100,v=b.rates[i]/100;const z=i+.11;
+  const pts=[[x,0,z],[u,0,z],[u,v,z],[x,y,z]];faces.push({pts,col:colors[i]+'55',depth:pts.reduce((s,p)=>s+P(...p)[2],0)/4});
+  const cap=[[x,y,i-.11],[u,v,i-.11],[u,v,i+.11],[x,y,i+.11]];faces.push({pts:cap,col:colors[i]+'99',depth:cap.reduce((s,p)=>s+P(...p)[2],0)/4});
+ }}faces.sort((a,b)=>a.depth-b.depth);for(const f of faces)poly(f.pts,f.col,null);
+ for(const i of active){for(let j=1;j<rows.length;j++){const a=rows[j-1],b=rows[j];seg([a.d/total,a.rates[i]/100,i],[b.d/total,b.rates[i]/100,i],colors[i],2.2);}
+  if(results.first[i]!=null){const j=rows.findIndex(r=>r.d===results.first[i]);if(j>=0){const x=rows[j].d/total,y=rows[j].rates[i]/100;seg([x,0,i],[x,y,i],colors[i],1.5,[4,3]);const p=P(x,y,i);c.beginPath();c.arc(p[0],p[1],5,0,Math.PI*2);c.fillStyle=paper;c.fill();c.strokeStyle=colors[i];c.lineWidth=2;c.stroke();}}
+ }
+ const t=Math.max(0,Math.min(1,at/total)),index=Math.round(t*(rows.length-1)),r=rows[index];
+ seg([t,0,-.42],[t,0,2.42],ink,2,[5,4]);for(const i of active){const p=P(r.d/total,r.rates[i]/100,i);c.beginPath();c.arc(p[0],p[1],6,0,Math.PI*2);c.fillStyle=colors[i];c.fill();c.strokeStyle=paper;c.lineWidth=2;c.stroke();}
+ line([42,553],[1398,553]);text('DISTANCE  '+at.toFixed(2)+' / '+total.toFixed(2)+' m',42,580,18,ink,'left','700');
+ for(let i=0;i<3;i++){const x=485+i*295;c.fillStyle=colors[i];c.fillRect(x,568,10,10);text(names[i]+'  '+r.rates[i].toFixed(1)+'%',x+18,579,17,colors[i],'left','700');}
+ text('Height = target surface sample visibility (%)  /  Lane = observer (categorical)  /  Dot = first reveal',42,611,15,muted);
+ text(`Sampling: ${rows.length} path positions · ${results.interval.toFixed(2)} m spacing · threshold ${results.threshold}% · 48 target samples`,42,633,14,muted);
+}
+function refreshDNA(force=false){const key=[!!results,results?at.toFixed(2):0,dnaYaw,dnaPitch,...[0,1,2].map(i=>$('dna'+i).checked)].join('|');if(!force&&key===dnaKey)return;dnaKey=key;dnaRender();$('dnaSave').disabled=!results;$('dnaSeek').disabled=!results;$('dnaSeek').value=total?Math.round(at/total*1000):0;$('dnaStatus').textContent=results?`${results.rows.length} samples / ${total.toFixed(2)} m · ${target?.name||'Selected mesh'}`:'Run analysis를 실행하면 실측 기하 계산 결과를 표시합니다.';}
+for(let i=0;i<3;i++)$('dna'+i).onchange=()=>refreshDNA(true);
+function dnaAngles(){ $('dnaYaw').value=dnaYaw;$('dnaPitch').value=dnaPitch;refreshDNA(true); }
+$('dnaYaw').oninput=e=>{dnaYaw=+e.target.value;refreshDNA(true);};$('dnaPitch').oninput=e=>{dnaPitch=+e.target.value;refreshDNA(true);};
+$('dnaReset').onclick=()=>{dnaYaw=-24;dnaPitch=28;dnaAngles();};$('dnaFlat').onclick=()=>{dnaYaw=0;dnaPitch=0;dnaAngles();};
+dnaCanvas.addEventListener('pointerdown',e=>{if(!results||e.button!==0)return;dnaDrag=[e.clientX,e.clientY,dnaYaw,dnaPitch];dnaCanvas.setPointerCapture(e.pointerId);});
+dnaCanvas.addEventListener('pointermove',e=>{if(!dnaDrag)return;dnaYaw=Math.round(Math.max(-55,Math.min(55,dnaDrag[2]+(e.clientX-dnaDrag[0])*.25)));dnaPitch=Math.round(Math.max(0,Math.min(65,dnaDrag[3]+(e.clientY-dnaDrag[1])*.25)));dnaAngles();});
+for(const evt of ['pointerup','pointercancel','lostpointercapture'])dnaCanvas.addEventListener(evt,()=>dnaDrag=null);
+$('dnaSeek').oninput=e=>{if(!results)return;playing=false;at=total*Number(e.target.value)/1000;updatePose();refreshDNA(true);};
+$('dnaSave').onclick=()=>{if(!results)return;const canvas=document.createElement('canvas');dnaRender(canvas,2);canvas.toBlob(blob=>{if(!blob)return;const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='parallax-spatial-dna.png';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},'image/png');};
+refreshDNA(true);
+
+new ResizeObserver(resize).observe(planHost);eyes.forEach(v=>new ResizeObserver(resize).observe(v.host));resize();updatePose();pr.setAnimationLoop(t=>{const dt=prior?Math.min(.1,(t-prior)/1000):0;prior=t;if(playing){at=Math.min(total,at+dt*Number($('speed').value));if(at>=total)playing=false;updatePose()}if(model){refreshVolume(t);refreshDNA();orbit.update();vr.render(scene,vc);pr.render(scene,planCam);for(const {renderer,camera} of eyes)renderer.render(scene,camera)}});await sample();
 }catch(e){status.textContent='3D 실행 오류: '+e.message+' / 인터넷 연결 및 WebGL 지원을 확인하세요.';console.error(e)}
