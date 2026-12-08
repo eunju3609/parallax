@@ -2,11 +2,14 @@ const $=id=>document.getElementById(id),status=$('status');
 try{
 const THREE=await import('three');const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
 const scene=new THREE.Scene();scene.background=new THREE.Color(0xe7e8e2);
-// Soft studio lighting from both sides, rather than a single dominant direction.
-scene.add(new THREE.HemisphereLight(0xffffff,0xe2e3e0,1.45));
-const sun=new THREE.DirectionalLight(0xffffff,1.05);sun.position.set(8,15,6);scene.add(sun);
-const fill=new THREE.DirectionalLight(0xffffff,.75);fill.position.set(-8,9,-6);scene.add(fill);
-scene.add(new THREE.AmbientLight(0xffffff,.55));
+// Balanced architectural studio: one key, a restrained fill, and gentle ambient light.
+const hemi=new THREE.HemisphereLight(0xffffff,0xd4d8de,.65);scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xffffff,.90);sun.position.set(8,15,6);scene.add(sun);
+const fill=new THREE.DirectionalLight(0xffffff,.22);fill.position.set(-8,9,-6);scene.add(fill);
+const ambient=new THREE.AmbientLight(0xffffff,.08);scene.add(ambient);
+const studioLights=[[hemi,.65],[sun,.90],[fill,.22],[ambient,.08]];
+function updateStudioLight(){const factor=Number($('studioLight').value)/100;for(const [light,base] of studioLights)light.intensity=base*factor;$('studioLightValue').textContent=Math.round(factor*100)+'%';}
+$('studioLight').addEventListener('input',updateStudioLight);updateStudioLight();
 const makeRenderer=host=>{const r=new THREE.WebGLRenderer({antialias:true});r.setPixelRatio(Math.min(devicePixelRatio,1.5));host.append(r.domElement);return r};
 const planHost=$('plan'),pr=makeRenderer(planHost),planCam=new THREE.OrthographicCamera(-10,10,10,-10,.01,10000);planCam.up.set(0,0,-1);planCam.layers.enable(1);
 const cutPlane=new THREE.Plane(new THREE.Vector3(0,-1,0),1);pr.clippingPlanes=[cutPlane];
@@ -43,20 +46,23 @@ function ensureNormals(obj){obj.traverse(o=>{if(!o.isMesh||!o.geometry?.attribut
 // Preserve the original face-side setting so switching appearance does not change ray intersections.
 const appearanceSources=new WeakMap(),appearanceVariants=new WeakMap();
 function softColor(source){
- const c=source?.color?.isColor?source.color.clone():new THREE.Color(0xc8c8c2);
+ const c=source?.color?.isColor?source.color.clone():new THREE.Color(0xb8b9b5);
  const lum=.2126*c.r+.7152*c.g+.0722*c.b;
- const neutral=new THREE.Color(0xc7c8c3);
- if(lum<.25){const goal=.2126*neutral.r+.7152*neutral.g+.0722*neutral.b;c.lerp(neutral,Math.min(1,(.25-lum)/Math.max(.001,goal-lum)));}
+ // Raise near-black colors gently and compress very bright colors without losing their hue.
+ const neutral=new THREE.Color(0xa5a7a4);
+ const neutralLum=.2126*neutral.r+.7152*neutral.g+.0722*neutral.b;
+ if(lum<.14)c.lerp(neutral,Math.min(1,(.14-lum)/Math.max(.001,neutralLum-lum)));
+ const max=Math.max(c.r,c.g,c.b);if(max>.62)c.multiplyScalar(.62/max);
  return c;
 }
 function appearanceMaterial(source,mode){
  if(!source||mode==='original')return source;
  let variants=appearanceVariants.get(source);if(!variants){variants={};appearanceVariants.set(source,variants);}
  if(variants[mode])return variants[mode];
- const clay=mode==='clay',color=clay?new THREE.Color(0xd4d4ce):softColor(source);
+ const clay=mode==='clay',color=clay?new THREE.Color(0xb9bab6):softColor(source);
  // Lambert diffuse shading avoids black metal/reflection-only surfaces without an environment map.
- // An emissive floor preserves legibility even when texture or normals are unusually dark.
- const mat=new THREE.MeshLambertMaterial({color,emissive:color,emissiveIntensity:clay ? .23 : .29,
+ // A very small emissive floor avoids crushing dark faces without flattening the shading.
+ const mat=new THREE.MeshLambertMaterial({color,emissive:color,emissiveIntensity:clay ? .045 : .055,
    map:clay?null:(source.map||null),alphaMap:source.alphaMap||null,
    side:source.side,transparent:source.transparent,opacity:source.opacity,
    alphaTest:source.alphaTest,depthWrite:source.depthWrite,depthTest:source.depthTest,
